@@ -25,12 +25,29 @@ public final class Bridge extends Binder {
         if(code!=1)return super.onTransact(code,in,out,flags);
         in.enforceInterface(TOKEN);
         int user=in.readInt();
-        long bytes=in.readLong();
-        try(InputStream src=new ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.CREATOR.createFromParcel(in))){
-            String result=install(src,bytes,user);
-            out.writeNoException();
-            out.writeString(result);
+        int count=in.readInt();
+        if(count<1||count>96)throw new SecurityException();
+        IBinder callback=in.readStrongBinder();
+        InputStream[] streams=new InputStream[count];
+        long[] sizes=new long[count];
+        try{
+            for(int i=0;i<count;i++){
+                sizes[i]=in.readLong();
+                streams[i]=new ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.CREATOR.createFromParcel(in));
+            }
+            SessionWriter.write(user,sizes,streams,(args,src)->run(("/system/bin/pm "+args).split(" "),src),new Packages.Progress(){
+                long last;
+                public void send(long value){
+                    if(value>=0&&value-last<131072&&last!=0)return;
+                    last=value;
+                    Parcel msg=Parcel.obtain();
+                    try{msg.writeLong(value);callback.transact(1,msg,null,IBinder.FLAG_ONEWAY);}
+                    catch(RemoteException ignored){}finally{msg.recycle();}
+                }
+            });
+            out.writeNoException();out.writeString("Success");
         }catch(Exception e){out.writeException(new IllegalStateException(e.toString()));}
+        finally{close(streams);}
         return true;
     }
     static boolean granted(){
@@ -61,22 +78,24 @@ public final class Bridge extends Binder {
         byte[] buf=new byte[131072];
         for(int n;(n=src.read(buf))!=-1;)dst.write(buf,0,n);
     }
-    static String install(InputStream src,long bytes,int user)throws Exception{
-        if(user<0||bytes<=0)throw new IOException("安装参数无效");
-        String s=run(new String[]{"/system/bin/pm","install","-r","--user",String.valueOf(user),"-S",String.valueOf(bytes)},src);
-        if(!s.endsWith("Success"))throw new IOException(s);
-        return s;
+    static void close(InputStream[] sources){
+        for(InputStream src:sources)if(src!=null)try{src.close();}catch(IOException ignored){}
     }
-    static void submit(Context c,File f,boolean root)throws Exception{
+    static void submit(Context c,Packages files,boolean root,Packages.Progress progress)throws Exception{
         int user=android.os.Process.myUid()/100000;
-        if(root){
-            String result=run(new String[]{"su","-c",RootCommand.script(f.getAbsolutePath(),user)},null);
-            if(!result.endsWith("Success"))throw new IOException(result.isEmpty()?"系统没有返回安装结果":result);
-            return;
-        }
-        service(c,f,user);
+        if(!root){service(c,files,user,progress);return;}
+        if(!"0".equals(run(new String[]{"su","-c","id -u"},null)))throw new IOException("请在 Root 管理器中授权轻羽");
+        int n=files.parts.size();
+        InputStream[] sources=new InputStream[n];
+        long[] sizes=new long[n];
+        try{
+            for(int i=0;i<n;i++){
+                File f=files.parts.get(i);sizes[i]=f.length();sources[i]=new FileInputStream(f);
+            }
+            SessionWriter.write(user,sizes,sources,(args,src)->run(new String[]{"su","-c","/system/bin/pm "+args},src),progress);
+        }finally{close(sources);}
     }
-    static String service(Context c,File f,int user)throws Exception{
+    static String service(Context c,Packages files,int user,Packages.Progress progress)throws Exception{
         if(!granted())throw new IOException("请在轻羽首页授权 Shizuku");
         ArrayBlockingQueue<IBinder> queue=new ArrayBlockingQueue<>(1);
         ServiceConnection conn=new ServiceConnection(){
@@ -84,21 +103,33 @@ public final class Bridge extends Binder {
             public void onServiceDisconnected(ComponentName n){}
         };
         Shizuku.UserServiceArgs args=new Shizuku.UserServiceArgs(new ComponentName(c,Bridge.class))
-            .daemon(false).processNameSuffix("installer").version(4);
+            .daemon(false).processNameSuffix("installer").version(12);
         Shizuku.bindUserService(args,conn);
         Parcel in=Parcel.obtain(),out=Parcel.obtain();
-        try(ParcelFileDescriptor fd=f==null?null:ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)){
+        try{
             IBinder binder=queue.poll(20,TimeUnit.SECONDS);
             if(binder==null)throw new IOException("Shizuku 服务连接超时");
             in.writeInterfaceToken(TOKEN);
             in.writeInt(user);
-            if(f==null){
+            if(files==null){
                 if(!binder.transact(2,in,out,0))throw new IOException("绑定服务不可用");
                 out.readException();
                 return out.readString();
             }
-            in.writeLong(f.length());
-            fd.writeToParcel(in,0);
+            in.writeInt(files.parts.size());
+            in.writeStrongBinder(new Binder(){
+                protected boolean onTransact(int code,Parcel data,Parcel reply,int flags){
+                    if(code!=1)return false;
+                    try{progress.send(data.readLong());}catch(IOException ignored){}
+                    return true;
+                }
+            });
+            for(File file:files.parts){
+                in.writeLong(file.length());
+                try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)){
+                    fd.writeToParcel(in,0);
+                }
+            }
             if(!binder.transact(1,in,out,0))throw new IOException("服务不可用");
             out.readException();
             return out.readString();

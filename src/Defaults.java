@@ -20,7 +20,7 @@ public final class Defaults {
     }
     static String apply(Context c,boolean root)throws Exception{
         int user=android.os.Process.myUid()/100000;
-        if(!root)return Bridge.service(c,null,user);
+        if(!root)return Bridge.service(c,null,user,null);
         String apk=c.getApplicationInfo().sourceDir.replace("'","'\\''");
         String cmd="CLASSPATH='"+apk+"' /system/bin/app_process /system/bin app.plume.install.Defaults "+user;
         return Bridge.run(new String[]{"su","-c",cmd},null);

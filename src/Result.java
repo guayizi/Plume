@@ -12,9 +12,15 @@ public class Result extends Activity {
             Intent confirm=i.getParcelableExtra(Intent.EXTRA_INTENT);
             if(confirm!=null)startActivity(confirm);
         }else{
+            Sheet sheet=Sheet.pending.remove(i.getIntExtra("session",-1));
+            String reason=i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            if(sheet!=null){
+                new Thread(()->sheet.completed(status,reason)).start();
+                finish();return;
+            }
             String s=status==0?"安装成功":status==3?"已取消":"安装失败";
             UI.log(this,s+" · 系统   "+i.getStringExtra("pkg"));
-            Toast.makeText(this,s,Toast.LENGTH_SHORT).show();
+            Toast.makeText(this,status==0?s:Packages.reason(reason,status),Toast.LENGTH_LONG).show();
         }
         finish();
     }
