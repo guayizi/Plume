@@ -1,6 +1,6 @@
 <resources>
 <style name="Base" parent="android:style/Theme.Material.Light.NoActionBar">
-<item name="android:fontFamily">sans</item><item name="android:colorAccent">#087BFA</item>
+<item name="android:fontFamily">sans</item><item name="android:colorAccent">@color/nebula</item>
 <item name="android:windowDisablePreview">true</item>
 </style>
 <style name="Sheet" parent="Base">

@@ -103,7 +103,7 @@ public final class Bridge extends Binder {
             public void onServiceDisconnected(ComponentName n){}
         };
         Shizuku.UserServiceArgs args=new Shizuku.UserServiceArgs(new ComponentName(c,Bridge.class))
-            .daemon(false).processNameSuffix("installer").version(12);
+            .daemon(false).processNameSuffix("installer").version(13);
         Shizuku.bindUserService(args,conn);
         Parcel in=Parcel.obtain(),out=Parcel.obtain();
         try{

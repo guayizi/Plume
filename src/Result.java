@@ -10,7 +10,12 @@ public class Result extends Activity {
         int status=i.getIntExtra(PackageInstaller.EXTRA_STATUS,1);
         if(status==PackageInstaller.STATUS_PENDING_USER_ACTION){
             Intent confirm=i.getParcelableExtra(Intent.EXTRA_INTENT);
-            if(confirm!=null)startActivity(confirm);
+            if(confirm!=null){
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                try{startActivity(confirm);}catch(Exception e){
+                    Toast.makeText(this,"系统安装确认界面无法打开，请重试或改用 Root / Shizuku",Toast.LENGTH_LONG).show();
+                }
+            }
         }else{
             Sheet sheet=Sheet.pending.remove(i.getIntExtra("session",-1));
             String reason=i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);

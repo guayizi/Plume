@@ -36,9 +36,9 @@ final class Visuals {
         finally{icon.setBounds(previous);}
     }
     static android.graphics.drawable.GradientDrawable glass(UI h,int corners,int transparency,boolean blur){
-        int a=Motion.alpha(blur?transparency:Math.min(8,transparency));
-        int base=h.theme==3?0xff000000:h.paper;
-        int weight=h.theme==3||h.theme==5?0:h.theme==1?16:10;
+        int a=Motion.alpha(blur?Math.min(h.dark?24:36,transparency):Math.min(8,transparency));
+        int base=h.paper;
+        int weight=h.dark?10:22;
         android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable(
             android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,new int[]{
                 Motion.tint(base,h.blue,weight/3,Math.min(255,a+18)),Motion.tint(base,h.blue,weight,a)});
@@ -46,15 +46,21 @@ final class Visuals {
         return d;
     }
     static final class Halo extends View{
-        final Paint left=new Paint(),right=new Paint();
+        final Paint left=new Paint(Paint.ANTI_ALIAS_FLAG),right=new Paint(Paint.ANTI_ALIAS_FLAG);
         final float radius;
         final UI h;
         Halo(UI host,int[] colors){
             super(host);h=host;radius=h.dp(47);
             int a=colors==null?h.blue:colors[1],b=colors==null?h.blue:colors[colors.length-1];
-            left.setShader(new RadialGradient(0,0,radius,a,a&0xffffff,Shader.TileMode.CLAMP));
-            right.setShader(new RadialGradient(0,0,radius,b,b&0xffffff,Shader.TileMode.CLAMP));
+            left.setShader(soft(a));
+            right.setShader(soft(b));
             setAlpha(.32f);
+        }
+        Shader soft(int color){
+            int center=Color.argb(30,Color.red(color),Color.green(color),Color.blue(color));
+            int middle=Color.argb(10,Color.red(color),Color.green(color),Color.blue(color));
+            return new RadialGradient(0,0,radius,new int[]{center,middle,Color.TRANSPARENT},
+                new float[]{0,.58f,1},Shader.TileMode.CLAMP);
         }
         android.animation.ObjectAnimator pulse;
         void breathe(){
@@ -158,9 +164,12 @@ final class Visuals {
         long rolled;
         final Paint text=new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final GamePanel game;
         final Path fill=new Path();
         final String[] numbers=new String[101];
-        Track(UI host){super(host);h=host;speed=h.prefs.getInt("speed",1);
+        Track(UI host){this(host,null);}
+        Track(UI host,GamePanel panel){super(host);h=host;speed=h.prefs.getInt("speed",1);
+            game=panel;
             for(int i=0;i<=100;i++)numbers[i]=Integer.toString(i);
             text.setTextSize(h.dp(14));text.setTypeface(Typeface.DEFAULT_BOLD);text.setTextAlign(Paint.Align.CENTER);
             glow.setShader(new RadialGradient(0,0,h.dp(24),0x70ffffff,0x00ffffff,Shader.TileMode.CLAMP));
@@ -205,65 +214,74 @@ final class Visuals {
             finish=Motion.shrink(success);
             float w=getWidth(),y=getHeight()/2f,mid=w/2;
             float half=(w/2-h.dp(16))*(1-finish)+h.dp(16)*finish;
-            float radius=h.dp(21)+h.dp(2)*opening-finish*h.dp(5);
+            if(success>=0){
+                // One silhouette for the entire morph. Never underpaint the tick with the track.
+                float radius=Motion.successRadius(half,h.dp(24),h.dp(16),finish);
+                float corner=game==null?radius:Math.min(radius,h.dp(5)+h.dp(19)*finish);
+                p.setStyle(Paint.Style.FILL);p.setColor(0xff158254);
+                c.drawRoundRect(mid-half,y-radius,mid+half,y+radius,corner,corner,p);
+                if(finish>.48f)drawTick(c,mid,y);
+                return;
+            }
+            float radius=h.dp(24)+h.dp(2)*opening;
+            float corner=game==null?radius:h.dp(5);
+            int progressColor=game==null?h.primary():game.accent;
             p.setStyle(Paint.Style.FILL);p.setColor(h.rule);
             float split=opening*h.dp(5);
             if(opening>0){
-                c.drawRoundRect(mid-half,y-radius,mid-split,y+radius,radius,radius,p);
-                p.setColor(h.primary());
-                c.drawRoundRect(mid+split,y-radius,mid+half,y+radius,radius,radius,p);
+                c.drawRoundRect(mid-half,y-radius,mid-split,y+radius,corner,corner,p);
+                p.setColor(progressColor);
+                c.drawRoundRect(mid+split,y-radius,mid+half,y+radius,corner,corner,p);
                 p.setColor(h.rule);
             }
             p.setAlpha(Math.round(255*(1-opening)));
-            c.drawRoundRect(mid-half,y-radius,mid+half,y+radius,radius,radius,p);
-            path.rewind();path.addRoundRect(mid-half,y-radius,mid+half,y+radius,radius,radius,Path.Direction.CW);
+            c.drawRoundRect(mid-half,y-radius,mid+half,y+radius,corner,corner,p);
+            path.rewind();path.addRoundRect(mid-half,y-radius,mid+half,y+radius,corner,corner,Path.Direction.CW);
             c.save();c.clipPath(path);
-            float v=success>=0?100:Math.min(100,Math.max(0,value(now)));
+            float v=Math.min(100,Math.max(0,value(now)));
             float edge=mid-half+2*half*v/100;
-            p.setColor(success>=0?0xff158254:h.primary());p.setAlpha(Math.round(255*(1-opening)));
-            if(amount<0&&success<0){
+            p.setColor(progressColor);p.setAlpha(Math.round(255*(1-opening)));
+            if(amount<0){
                 edge=mid+half*.66f*(float)Math.sin((now-start)*.004);
-                c.drawRoundRect(edge-half*.33f,y-radius,edge+half*.33f,y+radius,radius,radius,p);
+                c.drawRoundRect(edge-half*.33f,y-radius,edge+half*.33f,y+radius,corner,corner,p);
             }else{
                 float left=mid-half;
                 float cap=Motion.fillRadius(edge-left,radius);
                 fill.rewind();
                 if(cap>0){
-                    fill.addRoundRect(left,y-cap,edge,y+cap,cap,cap,Path.Direction.CW);
+                    float r=Math.min(cap,corner),height=game==null?cap:radius;
+                    fill.addRoundRect(left,y-height,edge,y+height,r,r,Path.Direction.CW);
                     c.drawPath(fill,p);
                 }
-                if(success<0){
-                    if(cap>0&&v<100){
-                        glow.setAlpha(Math.round(145*(1-opening)*Math.min(1,cap/radius)*Math.min(1,(100-v)/6)));
-                        c.save();c.clipPath(fill);c.translate(edge-cap*.42f,y);
-                        c.drawCircle(0,0,h.dp(24),glow);c.restore();
-                    }
-                    if(Math.round(v)!=shown&&now-rolled>=ms(75)){prior=shown;shown=Math.round(v);rolled=now;}
-                    for(int i=0;i<2;i++){
-                        if(i==0&&cap==0)continue;
-                        c.save();
-                        if(i==0)c.clipPath(fill);
-                        else if(cap>0)c.clipOutPath(fill);
-                        text.setColor(i==0?Color.WHITE:h.ink);text.setAlpha(Math.round(255*(1-opening)));
-                        float baseline=y-(text.ascent()+text.descent())/2;
-                        digits(c,text,numbers[prior],numbers[shown],mid-h.dp(6),baseline,animate?Motion.fraction(now-rolled,ms(72)):1);
-                        c.drawText("%",mid-h.dp(6)+text.measureText(numbers[shown])/2+h.dp(8),baseline,text);
-                        c.restore();
-                    }
+                if(cap>0&&v<100){
+                    glow.setAlpha(Math.round(145*(1-opening)*Math.min(1,cap/radius)*Math.min(1,(100-v)/6)));
+                    c.save();c.clipPath(fill);c.translate(edge-cap*.42f,y);
+                    c.drawCircle(0,0,h.dp(24),glow);c.restore();
+                }
+                if(Math.round(v)!=shown&&now-rolled>=ms(75)){prior=shown;shown=Math.round(v);rolled=now;}
+                for(int i=0;i<2;i++){
+                    if(i==0&&cap==0)continue;
+                    c.save();
+                    if(i==0)c.clipPath(fill);
+                    else if(cap>0)c.clipOutPath(fill);
+                    text.setColor(i==0?(game==null?Color.WHITE:0xff101820):h.ink);
+                    text.setAlpha(Math.round(255*(1-opening)));
+                    float baseline=y-(text.ascent()+text.descent())/2;
+                    digits(c,text,numbers[prior],numbers[shown],mid-h.dp(6),baseline,animate?Motion.fraction(now-rolled,ms(72)):1);
+                    c.drawText("%",mid-h.dp(6)+text.measureText(numbers[shown])/2+h.dp(8),baseline,text);
+                    c.restore();
                 }
             }
             c.restore();
-            if(finish>.48f){
-                float t=Math.min(1,(finish-.48f)*2);
-                p.setStyle(Paint.Style.STROKE);p.setColor(Color.WHITE);p.setStrokeWidth(h.dp(2));path.rewind();
-                path.moveTo(mid-h.dp(7),y);
-                float f=Math.min(1,t*3);path.lineTo(mid-h.dp(7)+h.dp(5)*f,y+h.dp(5)*f);
-                if(t>1f/3){f=(t-1f/3)*1.5f;path.lineTo(mid-h.dp(2)+h.dp(9)*f,y+h.dp(5)-h.dp(10)*f);}
-                c.drawPath(path,p);
-                float wave=Motion.phase(success,.29f,.77f);
-                if(wave>0){p.setColor(0xff33c788);p.setAlpha((int)(115*(1-wave)));c.drawCircle(mid,y,h.dp(16)+h.dp(15)*wave,p);}
-            }
-            if(animate&&success<0&&(opening>0||amount<0||now-changed<ms(270)))postInvalidateOnAnimation();
+            if(animate&&(opening>0||amount<0||now-changed<ms(270)))postInvalidateOnAnimation();
+        }
+        private void drawTick(Canvas c,float mid,float y){
+            float t=Math.min(1,(finish-.48f)*2);
+            p.setStyle(Paint.Style.STROKE);p.setColor(Color.WHITE);p.setStrokeWidth(h.dp(2));path.rewind();
+            path.moveTo(mid-h.dp(7),y);
+            float f=Math.min(1,t*3);path.lineTo(mid-h.dp(7)+h.dp(5)*f,y+h.dp(5)*f);
+            if(t>1f/3){f=(t-1f/3)*1.5f;path.lineTo(mid-h.dp(2)+h.dp(9)*f,y+h.dp(5)-h.dp(10)*f);}
+            c.drawPath(path,p);
         }
     }
 }

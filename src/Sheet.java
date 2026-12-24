@@ -18,12 +18,20 @@ import java.util.Arrays;
 
 public class Sheet extends UI {
     LinearLayout card;
-    ScrollView sc;
-    int headerCount;
-    FrameLayout inline;
+    ScrollView scroll;
+    ViewGroup sc;
+    FrameLayout root;
+    View grip;
+    LinearLayout detailsPage;
+    float detailFraction;
+    ValueAnimator detailMotion;
+    boolean detailsOpen,detailEdge,detailDragging,leavingDetails,modeExpanded;
+    float modeReveal;
+    ValueAnimator modeMotion;
+    float detailDownX,detailDownY;
+    int headerCount,navInset;
+    LinearLayout modePanel;
     TextView more,change,prompt;
-    ValueAnimator fold;
-    int opened;
     StatusRing ring;
     TextView status;
     File apk;
@@ -52,14 +60,14 @@ public class Sheet extends UI {
     }
     void stopResize(){
         if(resize!=null){resize.cancel();resize=null;}
-        revealClip=0;sc.invalidateOutline();
+        revealClip=0;grip.setTranslationY(topClip);sc.invalidateOutline();
     }
     void grow(int delta){
         stopResize();
         if(delta<=0||!ValueAnimator.areAnimatorsEnabled())return;
         resize=ValueAnimator.ofInt(delta,0);
         resize.setDuration(ms(175));resize.setInterpolator(new DecelerateInterpolator());
-        resize.addUpdateListener(a->{revealClip=(int)a.getAnimatedValue();sc.invalidateOutline();});
+        resize.addUpdateListener(a->{revealClip=(int)a.getAnimatedValue();grip.setTranslationY(revealClip);sc.invalidateOutline();});
         resize.start();
     }
     int radiusStart;
@@ -71,6 +79,8 @@ public class Sheet extends UI {
     Visuals.Halo halo;
     int[] colors;
     int themeColor;
+    GamePanel game;
+    int sideInset;
     int ms(int base){return Motion.duration(base,speed);}
     void feedback(int kind){
         if(!haptic)return;
@@ -102,37 +112,77 @@ public class Sheet extends UI {
         minimal=prefs.getBoolean("minimal",false);
         haptic=prefs.getBoolean("haptic",true);
         swipe=prefs.getBoolean("swipe",true);
-        corners=prefs.getInt("corners",27);
-        blur=prefs.getInt("blur",13);
-        transparency=prefs.getInt("glass",22);
+        corners=prefs.getInt("corners",30);
+        blur=prefs.getInt("blur",18);
+        transparency=prefs.getInt("glass",27);
         overridePendingTransition(0,0);
-        FrameLayout root=new FrameLayout(this);
-        root.setClipToPadding(false);
-        root.setPadding(dp(16),dp(16),dp(16),dp(14));
-        root.setOnApplyWindowInsetsListener((v,insets)->{
-            v.setPadding(dp(16)+insets.getSystemWindowInsetLeft(),
-                dp(16)+insets.getSystemWindowInsetTop(),
-                dp(16)+insets.getSystemWindowInsetRight(),
-                dp(14)+insets.getSystemWindowInsetBottom());
+        Window sheetWindow=getWindow();
+        sheetWindow.setStatusBarColor(Color.TRANSPARENT);sheetWindow.setNavigationBarColor(Color.TRANSPARENT);
+        if(Build.VERSION.SDK_INT>=29){
+            sheetWindow.setStatusBarContrastEnforced(false);sheetWindow.setNavigationBarContrastEnforced(false);
+        }
+        updateBars();
+        root=new FrameLayout(this);
+        // One surface owns the grip and both pages. Only the confirmation content
+        // determines height, regardless of how many permissions the APK requests.
+        sc=new ViewGroup(this){
+            protected void onMeasure(int w,int h){
+                int width=MeasureSpec.getSize(w),limit=MeasureSpec.getSize(h);
+                if(game!=null)width=GameStyle.width(width,dp(12),dp(520));
+                int base=game==null?Motion.sheetHeight(limit,0):0;
+                int reserve=dp(21)+(game==null?navInset:0);
+                int target=Math.max(0,base-reserve)+(modePanel==null?0:dp(106));
+                if(card.getMinimumHeight()!=target)card.setMinimumHeight(target);
+                int exact=MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY);
+                grip.measure(MeasureSpec.makeMeasureSpec(dp(38),MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(dp(4),MeasureSpec.EXACTLY));
+                scroll.measure(exact,MeasureSpec.makeMeasureSpec(Math.max(0,limit-reserve),MeasureSpec.AT_MOST));
+                if(detailsPage!=null)detailsPage.measure(exact,MeasureSpec.makeMeasureSpec(scroll.getMeasuredHeight(),MeasureSpec.EXACTLY));
+                setMeasuredDimension(width,Math.min(limit,reserve+scroll.getMeasuredHeight()));
+            }
+            protected void onLayout(boolean changed,int l,int t,int r,int b){
+                int x=(getWidth()-grip.getMeasuredWidth())/2;
+                grip.layout(x,dp(8),x+grip.getMeasuredWidth(),dp(8)+grip.getMeasuredHeight());
+                int bottom=dp(21)+scroll.getMeasuredHeight();
+                scroll.layout(0,dp(21),getWidth(),bottom);
+                if(detailsPage!=null){
+                    detailsPage.layout(0,dp(21),getWidth(),bottom);
+                    positionDetails(detailFraction);
+                }
+            }
+        };
+        sc.setOnApplyWindowInsetsListener((v,insets)->{
+            int bottom=insets.getSystemWindowInsetBottom();
+            int side=Math.max(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetRight());
+            root.setPadding(0,insets.getSystemWindowInsetTop(),0,0);
+            if(navInset!=bottom||sideInset!=side){
+                navInset=bottom;sideInset=side;
+                layoutPanel();
+            }
             return insets;
         });
-        sc=new ScrollView(this);
         sc.setClipToOutline(true);
         sc.setOutlineProvider(new ViewOutlineProvider(){
-            public void getOutline(View view,Outline outline){
-                outline.setRoundRect(0,Math.max(revealClip,topClip),view.getWidth(),view.getHeight(),dp(corners));
+            public void getOutline(View v,Outline outline){
+                int top=Math.max(revealClip,topClip);
+                int radius=Math.max(0,Math.min(dp(game==null?corners:game.radius),(v.getHeight()-top)/2));
+                outline.setRoundRect(0,top,v.getWidth(),v.getHeight()+(game==null?radius:0),radius);
             }
         });
         sc.addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->{
             if(entering&&!closing)placeEntry(root);
-            if(!closing&&ob>ot&&fold==null&&opened==0&&!busy&&topClip==0){
+            if(!closing&&ob>ot&&modePanel==null&&!busy&&topClip==0){
                 int delta=(bottom-t)-(ob-ot);
                 if(delta>dp(2))grow(Math.round(delta*entryFraction));
             }
         });
-        card=box(false);sc.addView(card,-1,-2);
-        int width=Math.min(dp(330),getResources().getDisplayMetrics().widthPixels-dp(32));
-        root.addView(sc,new FrameLayout.LayoutParams(width,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
+        grip=new View(this);
+        styleGrip();
+        scroll=new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        card=box(false);scroll.addView(card,-1,-2);
+        sc.addView(scroll);sc.addView(grip);
+        root.addView(sc,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
         setContentView(root);
         if(b==null&&ValueAnimator.areAnimatorsEnabled())entryFraction=0;
         if(Build.VERSION.SDK_INT>=31)observeBlur();
@@ -157,31 +207,111 @@ public class Sheet extends UI {
                 }
             });
         }
-        card.setMinimumHeight(dp(minimal?238:375));
         enqueue(getIntent());
+        if(batch.waiting.isEmpty()){
+            gap(card,26);
+            message("请重新选择安装包",20,ink,true);
+            message("分享内容没有可读取的安装包。请重新选取 APK 或 APKS 文件。",15,muted,false);
+            buttons("取消","选择安装包",()->{
+                try{
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),8);
+                }catch(ActivityNotFoundException e){toast("请从文件管理器分享 APK 到轻羽");}
+            });
+            return;
+        }
         if(batch.waiting.size()>1)review();
         else advance();
+    }
+    void layoutPanel(){
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)sc.getLayoutParams();
+        lp.width=game==null?-1:-2;
+        int side=game==null?0:sideInset;
+        lp.setMargins(side,0,side,game==null?0:navInset+dp(12));
+        sc.setLayoutParams(lp);
+        sc.setElevation(game==null?0:dp(12));
+        sc.invalidateOutline();
+    }
+    void resetPanel(){
+        game=null;accent=0;colors=null;halo=null;icon=null;
+        palette();themeColor=blue;
+        styleGrip();layoutPanel();stylePanel(Boolean.TRUE.equals(blurState));
+    }
+    void updateBars(){
+        int flags=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if(!dark)flags|=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        boolean night=(config.uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            ==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        if(dark==night||closing)return;
+        int oldInk=ink,oldMuted=muted,oldBlue=blue;
+        palette();themeColor=blue;
+        if(icon!=null&&accent!=0){
+            colors=Visuals.palette(icon,dark,blue);accent=colors[0];
+        }
+        updateBars();styleGrip();
+        boolean glass=Boolean.TRUE.equals(blurState);
+        dimStart=glass?(dark?.15f:.09f):.28f;
+        backdrop(entryFraction);stylePanel(glass);
+        if(game==null)recolor(sc,oldInk,oldMuted,oldBlue);
+    }
+    // Preserve active installation sessions, the selection and both scroll positions.
+    void recolor(View view,int oldInk,int oldMuted,int oldBlue){
+        if(view instanceof TextView){
+            TextView text=(TextView)view;
+            int color=text.getCurrentTextColor();
+            if(color==oldInk)text.setTextColor(ink);
+            else if(color==oldMuted)text.setTextColor(muted);
+            else if(color==oldBlue)text.setTextColor(blue);
+            else if(color==Color.WHITE&&text.isClickable())text.setBackground(round(primary(),23));
+            if(text instanceof CheckBox)styleDeleteBox((CheckBox)text);
+        }
+        if(view instanceof LinearLayout&&view.isClickable()&&view.getBackground()!=null)
+            view.setBackground(round(rule,23));
+        if(view instanceof ViewGroup){
+            ViewGroup parent=(ViewGroup)view;
+            for(int i=0;i<parent.getChildCount();i++)recolor(parent.getChildAt(i),oldInk,oldMuted,oldBlue);
+        }
+        view.invalidate();
     }
     void enqueue(Intent intent){
         ClipData clip=intent.getClipData();
         if(clip!=null)for(int i=0;i<clip.getItemCount();i++)addUri(clip.getItemAt(i).getUri());
         addUri(intent.getData());
-        if(Intent.ACTION_SEND.equals(intent.getAction()))addUri(intent.getParcelableExtra(Intent.EXTRA_STREAM));
-        if(Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){
-            java.util.ArrayList<Uri> list=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if(list!=null)for(Uri u:list)addUri(u);
+        if(Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){
+            try{
+                Bundle extras=intent.getExtras();
+                Object stream=extras==null?null:extras.get(Intent.EXTRA_STREAM);
+                if(stream instanceof Uri)addUri((Uri)stream);
+                else if(stream instanceof java.util.List<?>)for(Object item:(java.util.List<?>)stream)
+                    if(item instanceof Uri)addUri((Uri)item);
+            }catch(BadParcelableException ignored){} // Other senders may still supply valid ClipData.
         }
     }
     void addUri(Uri uri){
         if(uri!=null&&"content".equals(uri.getScheme()))batch.add(uri);
     }
+    protected void onActivityResult(int code,int result,Intent data){
+        super.onActivityResult(code,result,data);
+        if(code!=8||result!=RESULT_OK||data==null||closing||!batch.seen.isEmpty())return;
+        addUri(data.getData());
+        if(batch.waiting.isEmpty()){toast("请选取可读取的安装包");return;}
+        advance();
+    }
     protected void onNewIntent(Intent i){
         super.onNewIntent(i);
         if(closing){toast("窗口正在关闭，请重新打开文件");return;}
         int n=batch.seen.size();enqueue(i);
-        if(n==batch.seen.size()){toast("该文件已在队列中");return;}
+        if(n==batch.seen.size()){
+            toast("file".equals(i.getScheme())?"旧式链接需要从文件管理器分享或在首页重新选取":"该文件已在队列中");
+            return;
+        }
         sc.removeCallbacks(closeLater);
-        if(finishedItem||summary)advance();
+        if(n==0||finishedItem||summary)advance();
         else toast("已加入等待队列，待确认 "+batch.waiting.size()+" 项");
     }
     void review(){
@@ -195,7 +325,7 @@ public class Sheet extends UI {
                 if(isDestroyed()||Thread.currentThread().isInterrupted())return;
                 Packages p=null;
                 try(InputStream in=getContentResolver().openInputStream(uri)){
-                    p=new Packages(getCacheDir());p.read(in);
+                    p=newPackages();p.read(in);
                     PackageInfo item=getPackageManager().getPackageArchiveInfo(p.parts.get(0).getPath(),PackageManager.GET_SIGNATURES);
                     if(item==null||item.signatures==null)throw new IOException();
                     list.append(item.packageName).append("  ·  ").append(version(item)).append("\n");
@@ -220,14 +350,13 @@ public class Sheet extends UI {
     void advance(){
         if(closing||busy||isDestroyed()||isFinishing())return;
         sc.removeCallbacks(closeLater);
-        stopFold();sc.scrollTo(0,0);
+        stopFold();scroll.scrollTo(0,0);
         if(files!=null)files.clear();
         files=null;old=info=null;name=null;previousSize=0;original=null;retryRoute=null;
-        inline=null;headerCount=opened=seconds=accent=0;colors=null;halo=null;
+        headerCount=seconds=0;resetPanel();
         completing=false;showActions=null;deleteBox=null;
         actionsReady=landed=submitted=removeSource=deletable=finishedItem=summary=autoPending=false;
-        percent=-1;palette();stylePanel(Boolean.TRUE.equals(blurState));
-        card.setMinimumHeight(dp(minimal?238:375));
+        percent=-1;
         if(batch.waiting.isEmpty()&&!batch.results.isEmpty()){
             summary=true;card.removeAllViews();gap(card,26);message("队列完成",22,ink,true);
             message("成功 "+batch.successes+" 项  ·  未安装 "+(batch.results.size()-batch.successes)+" 项",15,blue,true);
@@ -259,7 +388,7 @@ public class Sheet extends UI {
     public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);if(focused)resumeAuto();
     }
-    public void onBackPressed(){if(!busy)dismissPanel();}
+    public void onBackPressed(){if(detailsOpen)closeDetails();else if(modeExpanded)animateMode(false,null);else if(!busy)dismissPanel();}
     void whenReady(Runnable render){
         runOnUiThread(()->{
             Runnable display=()->{
@@ -278,25 +407,32 @@ public class Sheet extends UI {
     }
     void stagger(){
         if(!ValueAnimator.areAnimatorsEnabled())return;
-        for(int i=3;i<card.getChildCount();i++){
+        for(int i=0;i<card.getChildCount();i++){
             View child=card.getChildAt(i);
-            if(child==inline||child instanceof Space)continue;
+            if(child instanceof Space)continue;
             child.setAlpha(0);
-            if(i==3){child.setScaleX(.78f);child.setScaleY(.78f);}
+            if(i==0&&game==null){child.setScaleX(.78f);child.setScaleY(.78f);}
             ObjectAnimator a=ObjectAnimator.ofPropertyValuesHolder(child,PropertyValuesHolder.ofFloat(View.ALPHA,1),
                 PropertyValuesHolder.ofFloat(View.SCALE_X,1),PropertyValuesHolder.ofFloat(View.SCALE_Y,1));
-            a.setStartDelay(ms(i==3?30:i<headerCount?60:90));a.setDuration(ms(155));a.start();
+            a.setStartDelay(ms(i==0?30:i<headerCount?60:90));a.setDuration(ms(155));a.start();
         }
     }
+    void styleGrip(){
+        GradientDrawable mark=round(dark?0xc0ffffff:0xfaffffff,3);
+        mark.setStroke(Math.max(1,dp(1)/2),dark?0x38ffffff:0x509387b2);
+        grip.setBackground(mark);
+    }
     void stylePanel(boolean glass){
+        if(game!=null){game.apply();return;}
         int density=glass?transparency:Math.min(8,transparency);
         // Keep labels readable even over the opposite extreme of wallpaper brightness.
         int contrast=Math.max(0,density-10);
         int pole=dark?0xffffff:0;
-        muted=Motion.tint(dark?0xc7c7cf:0x525360,pole,contrast*2,255);
+        muted=Motion.tint(dark?0xc7c2dc:0x5e5672,pole,contrast*2,255);
         blue=Motion.tint(accent==0?themeColor:accent,pole,contrast,255);
-        sc.setBackground(Visuals.glass(this,corners,transparency,glass));
-        if(theme==0)sc.setElevation(dp(7));
+        GradientDrawable surface=Visuals.glass(this,corners,transparency,glass);
+        surface.setCornerRadii(new float[]{dp(corners),dp(corners),dp(corners),dp(corners),0,0,0,0});
+        sc.setBackground(surface);
     }
     void backdrop(float f){
         Window window=getWindow();WindowManager.LayoutParams attrs=window.getAttributes();
@@ -331,6 +467,33 @@ public class Sheet extends UI {
     public void finish(){super.finish();overridePendingTransition(0,0);}
     @Override public boolean dispatchTouchEvent(MotionEvent event){
         if(closing||awaitingCollapse)return true;
+        if(detailsOpen){
+            if(detailMotion!=null)return true;
+            int a=event.getActionMasked();
+            float dx=event.getX()-detailDownX,dy=Math.abs(event.getY()-detailDownY);
+            if(a==MotionEvent.ACTION_DOWN){
+                detailDownX=event.getX();detailDownY=event.getY();
+                detailEdge=detailDownY>=sc.getTop();
+            }else if(a==MotionEvent.ACTION_MOVE&&detailEdge){
+                if(dy>dp(10)&&dy>Math.abs(dx)||event.getPointerCount()!=1)detailEdge=false;
+                else if(dx>dp(10)&&dx>dy*1.5f){
+                    detailEdge=false;detailDragging=true;
+                    MotionEvent cancel=MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
+                    scroll.setVisibility(View.VISIBLE);
+                }
+            }else if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL)detailEdge=false;
+            if(detailDragging){
+                if(a==MotionEvent.ACTION_MOVE)
+                    positionDetails(1-Math.max(0,Math.min(1,(dx-dp(10))/Math.max(1f,sc.getWidth()))));
+                if(a==MotionEvent.ACTION_CANCEL||a==MotionEvent.ACTION_UP){
+                    detailDragging=false;
+                    slideDetails(a==MotionEvent.ACTION_UP&&dx>Math.min(dp(84),sc.getWidth()*.25f)?0:1);
+                }
+                return true;
+            }
+            return super.dispatchTouchEvent(event);
+        }
         if(!swipe||busy||entering||reviewing||autoPending||headerCount==0&&!summary||rebound!=null)return super.dispatchTouchEvent(event);
         int action=event.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
@@ -338,20 +501,19 @@ public class Sheet extends UI {
             velocity.clear();velocity.addMovement(event);
             downY=event.getY();downX=event.getX();
             Rect bounds=new Rect();sc.getGlobalVisibleRect(bounds);
-            tracking=bounds.contains((int)event.getRawX(),(int)event.getRawY())&&!sc.canScrollVertically(-1);
-            if(inline!=null&&inline.getGlobalVisibleRect(bounds)&&bounds.contains((int)event.getRawX(),(int)event.getRawY()))tracking=false;
+            tracking=bounds.contains((int)event.getRawX(),(int)event.getRawY())&&!scroll.canScrollVertically(-1);
+            if(modePanel!=null&&modePanel.getGlobalVisibleRect(bounds)&&bounds.contains((int)event.getRawX(),(int)event.getRawY()))tracking=false;
         }
         if(!tracking)return super.dispatchTouchEvent(event);
         velocity.addMovement(event);
         float dy=event.getY()-downY;
         int slop=ViewConfiguration.get(this).getScaledTouchSlop();
         if(!dragging&&action==MotionEvent.ACTION_MOVE){
-            if((dy< -slop&&sc.canScrollVertically(1))||Math.abs(event.getX()-downX)>slop||event.getPointerCount()!=1)tracking=false;
+            if((dy< -slop&&scroll.canScrollVertically(1))||Math.abs(event.getX()-downX)>slop||event.getPointerCount()!=1)tracking=false;
             else if(Math.abs(dy)>slop){
                 dragging=true;
                 MotionEvent cancel=MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
-                stopFold();
                 WindowManager.LayoutParams attrs=getWindow().getAttributes();
                 dimStart=attrs.dimAmount;
                 radiusStart=Build.VERSION.SDK_INT>=31?attrs.getBlurBehindRadius():0;
@@ -385,7 +547,7 @@ public class Sheet extends UI {
         closing=true;
         sc.removeCallbacks(closeLater);
         if(rebound!=null)rebound.cancel();
-        stopFold();
+        if(modeMotion!=null){modeMotion.removeAllListeners();modeMotion.cancel();modeMotion=null;}
         if(entry!=null)entry.cancel();
         sc.animate().cancel();
         if(!ValueAnimator.areAnimatorsEnabled()||!sc.isAttachedToWindow()){
@@ -422,7 +584,7 @@ public class Sheet extends UI {
         Uri uri=original;
         if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("请从文件管理器选择 APK");
         original=uri;
-        files=new Packages(getCacheDir());
+        files=newPackages();
         try(InputStream in=getContentResolver().openInputStream(uri)){files.read(in);}
         PackageManager pm=getPackageManager();
         apk=files.parts.get(0);
@@ -430,9 +592,14 @@ public class Sheet extends UI {
         if(info==null||info.signatures==null)throw new IOException("无法解析基础 APK，请检查签名或补齐分包");
         deletable=canRemove();
         info.applicationInfo.sourceDir=info.applicationInfo.publicSourceDir=apk.getPath();
+        if(files.parts.size()>1){
+            String[] splits=new String[files.parts.size()-1];
+            for(int i=0;i<splits.length;i++)splits[i]=files.parts.get(i+1).getPath();
+            info.applicationInfo.splitSourceDirs=info.applicationInfo.splitPublicSourceDirs=splits;
+        }
         name=info.applicationInfo.loadLabel(pm).toString().replaceAll("[\\p{C}]","").trim();
         icon=info.applicationInfo.loadIcon(pm);
-        if(theme==4&&prefs.getBoolean("accent",true)){
+        if(GameStyle.detect(info.packageName,name)==GameStyle.NONE&&prefs.getBoolean("accent",true)){
             colors=Visuals.palette(icon,dark,blue);accent=colors[0];
         }
         try{old=pm.getPackageInfo(info.packageName,PackageManager.GET_SIGNATURES|PackageManager.GET_PERMISSIONS);
@@ -508,16 +675,17 @@ public class Sheet extends UI {
     }
     void showProgress(){
         if(halo!=null)halo.breathe();
-        int height=sc.getHeight();
-        int top=card.getChildAt(headerCount).getTop();
-        sc.scrollTo(0,0);
+        int height=scroll.getHeight();
+        int top=card.getChildAt(headerCount).getTop()-card.getChildAt(0).getTop();
+        scroll.scrollTo(0,0);
         card.removeViews(headerCount,card.getChildCount()-headerCount);
         LinearLayout panel=box(false);
-        panel.setMinimumHeight(Math.max(dp(92),height-top-dp(66)));
+        int footer=game==null?66:70;
+        panel.setMinimumHeight(Math.max(dp(92),height-top-dp(footer)));
 
         panel.setClipChildren(false);
         card.setClipChildren(false);
-        track=new Visuals.Track(this);
+        track=new Visuals.Track(this,game);
         panel.addView(track,-1,dp(66));
         panel.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(!landed&&!completing){
@@ -529,10 +697,10 @@ public class Sheet extends UI {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status,-1,-2);
         card.addView(panel,-1,-2);
-        gap(card,66);
+        gap(card,footer);
         status.setAlpha(0);
         status.animate().alpha(1).setDuration(ms(145)).start();
-        sc.post(()->sc.fullScroll(View.FOCUS_DOWN));
+        sc.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
     void landCheck(){
         landed=true;
@@ -550,149 +718,208 @@ public class Sheet extends UI {
         }
         cancel.setBackground(round(rule,23));action(cancel,this::dismissPanel);
         bar.addView(cancel,new LinearLayout.LayoutParams(0,-1,1));
+        TextView ok=null;
         if(next!=null){
             bar.addView(new Space(this),dp(10),1);
-            TextView ok=label(right,17,0xffffffff,true);ok.setBackground(round(primary(),23));action(ok,next);
-            bar.addView(ok,new LinearLayout.LayoutParams(0,-1,1));
+            ok=label(right,17,0xffffffff,true);ok.setBackground(round(primary(),23));action(ok,next);
+            bar.addView(ok,new LinearLayout.LayoutParams(0,-1,game==null?1:1.45f));
         }
-        card.addView(bar,-1,dp(58));
+        if(game!=null)game.actions(cancel,ok);
+        card.addView(bar,-1,dp(game==null?58:62));
     }
     void stopFold(){
-        if(fold!=null)fold.end();
-    }
-    void clipFold(int offset){
-        topClip=offset;
-        sc.invalidateOutline();
-        for(int i=0;i<card.getChildCount()&&card.getChildAt(i)!=inline;i++)
-            card.getChildAt(i).setTranslationY(offset);
-        inline.setClipBounds(offset==0?null:new Rect(0,offset,card.getWidth(),Math.max(offset,inline.getLayoutParams().height)));
-    }
-    void showInline(int kind,View content){
-        if(busy||closing)return;
-        stopResize();stopFold();
-        int start=inline.getHeight();
-        opened=kind;
-        more.setText(kind==1?"收起详情  ⌃":"查看详情  ﹀");
-        if(change!=null)change.setText(route+(kind==2?"  ⌃":"  ﹀"));
-        int end=0;
-        if(content!=null){
-            inline.removeAllViews();
-            int width=card.getWidth();
-            content.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
-            end=content.getMeasuredHeight();
-            inline.addView(content,new FrameLayout.LayoutParams(-1,end,Gravity.BOTTOM));
+        if(modeMotion!=null){
+            modeMotion.removeAllListeners();modeMotion.cancel();modeMotion=null;
         }
-        int target=end;
-        int extent=Math.max(start,target);
-        View parent=(View)sc.getParent();
-        boolean fits=sc.getScrollY()==0&&card.getHeight()-start+extent<=parent.getHeight()-parent.getPaddingTop()-parent.getPaddingBottom();
-        if(fits){
-            inline.getLayoutParams().height=extent;
-            inline.requestLayout();
-            clipFold(extent-start);
+        if(modePanel!=null){
+            placeMode(1);
+            card.removeView(modePanel);modePanel=null;
         }
-        float alpha=content==null?inline.getAlpha():0f;
-        fold=ValueAnimator.ofFloat(0f,1f);
-        fold.setDuration(ValueAnimator.areAnimatorsEnabled()?ms(kind==0?145:190):0);
-        fold.setInterpolator(new PathInterpolator(.2f,.7f,.25f,1f));
-        fold.addUpdateListener(a->{
-            float t=(float)a.getAnimatedValue();
-            int height=Math.round(start+(target-start)*t);
-            if(fits)clipFold(extent-height);
-            else if(inline.getLayoutParams().height!=height){
-                inline.getLayoutParams().height=height;
-                inline.requestLayout();
-            }
-            inline.setAlpha(kind==0?alpha*(1-t):t);
-            inline.setTranslationY(dp(9)*(kind==0?t:1-t));
-        });
-        fold.addListener(new AnimatorListenerAdapter(){
-            public void onAnimationEnd(Animator a){
-                if(fits)clipFold(0);
-                if(kind==0){
-                    inline.removeAllViews();
-                    inline.getLayoutParams().height=0;
-                    inline.requestLayout();
-                }
-                else{
-                    inline.getChildAt(0).getLayoutParams().height=-2;
-                    inline.getLayoutParams().height=-2;
-                    inline.requestLayout();
-                }
-                fold=null;
-            }
-        });
-        fold.start();
+        modeExpanded=false;modeReveal=0;awaitingCollapse=false;
     }
-    void toggleModes(String type){
-        if(opened==2){showInline(0,null);return;}
-        LinearLayout choices=box(false);
-        choices.setPadding(dp(18),0,dp(18),0);
-        for(String choice:new String[]{"自动","Root","Shizuku","系统"}){
-            boolean selected=choice.equals(retryRoute==null?mode():retryRoute);
-            TextView option=label(choice+(selected?"    ✓":""),16,selected?blue:ink,selected);
-            option.setSelected(selected);
-            if(selected)option.setBackground(round((blue&0xffffff)|0x20000000,12));
-            action(option,()->{
-                if(opened!=2||closing||busy)return;
+    void toggleModes(){
+        if(busy||closing||change==null||awaitingCollapse||detailsOpen)return;
+        if(modePanel!=null){animateMode(!modeExpanded,null);return;}
+        stopResize();feedback(0);
+        LinearLayout panel=box(false);
+        panel.setPadding(dp(18),0,dp(18),0);
+        TextView caption=label("安装方式   ·   "+(mode().equals("自动")?"自动选择最高可用权限":"当前手动选择"),12,muted,false);
+        caption.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);panel.addView(caption,-1,dp(26));
+        ChoicePopup.PermissionSlider slider=new ChoicePopup.PermissionSlider(this,
+            Math.max(0,java.util.Arrays.asList(ChoicePopup.METHODS).indexOf(mode())),selected->{
+                String choice=ChoicePopup.METHODS[selected];
                 retryRoute=null;prefs.edit().putString("mode",choice).apply();
-                route=selectedRoute();
-                change.setText(route+"  ﹀");
-                showInline(0,null);
+                route=selectedRoute();change.setText(route+"  ⌃");
+                caption.setText("安装方式   ·   "+(choice.equals("自动")?"自动选择最高可用权限":"当前选择 "+choice));
             });
-            choices.addView(option,-1,dp(46));
+        panel.addView(slider,-1,dp(80));
+        modePanel=panel;modeExpanded=true;modeReveal=0;
+        card.addView(panel,card.indexOfChild((View)change.getParent())+1,new LinearLayout.LayoutParams(-1,dp(106)));
+        panel.setAlpha(0);
+        panel.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                sc.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(modePanel==panel&&modeExpanded&&modeMotion==null){placeMode(0);animateMode(true,null);}
+                return true;
+            }
+        });
+    }
+    final Rect modeClip=new Rect();
+    void placeMode(float fraction){
+        modeReveal=fraction;
+        int h=modePanel.getHeight(),index=card.indexOfChild(modePanel);
+        int top=Motion.foldTop(h,scroll.getHeight(),card.getHeight());
+        int overflow=Math.max(0,card.getHeight()-scroll.getHeight()-h);
+        int shift=top+Math.max(0,scroll.getScrollY()-overflow);
+        int above=Math.round(shift*(1-fraction)),below=above-Math.round(h*(1-fraction));
+        topClip=Math.round(top*(1-fraction));
+        grip.setTranslationY(topClip);sc.invalidateOutline();
+        for(int i=0;i<card.getChildCount();i++){
+            if(i!=index)card.getChildAt(i).setTranslationY(i<index?above:below);
         }
-        showInline(2,choices);
+        modeClip.set(0,above,modePanel.getWidth(),Math.max(above,h+below));
+        modePanel.setClipBounds(fraction==1?null:modeClip);
+        modePanel.setAlpha(Motion.phase(fraction,.12f,.85f));
+    }
+    void animateMode(boolean expand,Runnable next){
+        if(modeMotion!=null){modeMotion.removeAllListeners();modeMotion.cancel();}
+        modeExpanded=expand;
+        awaitingCollapse=next!=null;
+        change.setText(route+(expand?"  ⌃":"  ﹀"));
+        float target=expand?1:0;
+        modeMotion=ValueAnimator.ofFloat(modeReveal,target);
+        modeMotion.setInterpolator(new PathInterpolator(.2f,.72f,.24f,1));
+        modeMotion.setDuration(ValueAnimator.areAnimatorsEnabled()?ms(Math.round((expand?230:195)*Math.abs(target-modeReveal))):0);
+        modeMotion.addUpdateListener(a->placeMode((float)a.getAnimatedValue()));
+        modeMotion.addListener(new AnimatorListenerAdapter(){
+            public void onAnimationEnd(Animator a){
+                modeMotion=null;
+                if(expand)return;
+                stopFold();
+                if(next!=null){
+                    awaitingCollapse=true;
+                    sc.postOnAnimation(()->{
+                        awaitingCollapse=false;
+                        if(!closing&&!isFinishing()&&!isDestroyed()&&hasWindowFocus())next.run();
+                    });
+                }
+            }
+        });
+        modeMotion.start();
+    }
+    void openDetails(boolean conflict){
+        if(detailsOpen||closing||busy)return;
+        String[] ps=info.requestedPermissions;
+        StringBuilder details=new StringBuilder();
+        details.append("应用包名\n").append(info.packageName).append("\n\n版本\n");
+        if(old!=null)details.append(old.versionName).append("  →  ");
+        details.append(info.versionName).append("  ·  版本代码 ").append(version(info));
+        details.append("\n\nAndroid 兼容性\n最低 Android ").append(info.applicationInfo.minSdkVersion)
+            .append("  ·  目标 Android ").append(info.applicationInfo.targetSdkVersion);
+        details.append("\n\n安装包校验\n签名 ").append(old==null?"已读取":"已对比")
+            .append(conflict?"  ·  与当前安装版不一致":"").append("\nSHA-256  ").append(hex(files.digest));
+        if(old!=null)details.append("\n\n权限变化\n新增 ")
+            .append(Packages.added(old.requestedPermissions,ps).size()).append(" 项  ·  移除 ")
+            .append(Packages.added(ps,old.requestedPermissions).size()).append(" 项");
+        if(ps!=null&&ps.length>0)details.append("\n\n声明权限\n")
+            .append(String.join("\n",ps).replace("android.permission.",""));
+        if(files.indexed)details.append("\n\nAPKS  ·  为本机选取了 ").append(files.parts.size()).append(" 个 APK");
+        if(files.parts.size()>1)details.append("\n\n分包权限和签名预检以基础 APK 为准，最终由 Android 校验。");
+        LinearLayout page=box(false);page.setGravity(Gravity.TOP);page.setPadding(dp(20),0,dp(20),dp(12));
+        LinearLayout top=box(true);TextView back=label("‹",32,blue,false);
+        back.setContentDescription("返回安装确认");action(back,this::closeDetails);top.addView(back,dp(42),dp(48));
+        TextView title=label("安装详情",20,ink,true);title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        top.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));page.addView(top,-1,dp(48));gap(page,8);
+        if(game!=null)game.details(page,top);
+        ScrollView body=new ScrollView(this);
+        TextView text=label(details.toString(),14,muted,false);text.setGravity(Gravity.START);
+        text.setLineSpacing(dp(5),1);text.setTextIsSelectable(true);body.addView(text,-1,-2);
+        page.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+        detailsPage=page;detailsOpen=true;tracking=false;
+        sc.addView(page);positionDetails(0);
+        scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        slideDetails(1);
+    }
+    void positionDetails(float fraction){
+        detailFraction=fraction;
+        int offset=Math.round(sc.getWidth()*fraction);
+        scroll.setTranslationX(-offset);
+        detailsPage.setTranslationX(sc.getWidth()-offset);
+    }
+    void slideDetails(float target){
+        if(detailMotion!=null){detailMotion.removeAllListeners();detailMotion.cancel();}
+        detailDragging=false;detailEdge=false;leavingDetails=target==0;
+        scroll.setVisibility(View.VISIBLE);
+        detailMotion=ValueAnimator.ofFloat(detailFraction,target);
+        detailMotion.setDuration(ValueAnimator.areAnimatorsEnabled()?ms(Math.round(235*Math.abs(target-detailFraction))):0);
+        detailMotion.setInterpolator(new PathInterpolator(.2f,.72f,.22f,1));
+        detailMotion.addUpdateListener(a->positionDetails((float)a.getAnimatedValue()));
+        detailMotion.addListener(new AnimatorListenerAdapter(){
+            public void onAnimationEnd(Animator a){
+                detailMotion=null;
+                if(target==1){scroll.setVisibility(View.INVISIBLE);return;}
+                sc.removeView(detailsPage);detailsPage=null;
+                scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                detailsOpen=detailEdge=leavingDetails=false;
+            }
+        });
+        detailMotion.start();
+    }
+    String hex(byte[] bytes){
+        StringBuilder out=new StringBuilder();
+        for(byte b:bytes)out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        return out.toString();
+    }
+    void closeDetails(){
+        if(detailsOpen&&!leavingDetails)slideDetails(0);
     }
     void toggleDetails(boolean conflict){
-        if(opened==1){showInline(0,null);return;}
-        String[] ps=info.requestedPermissions;
-        String details="版本代码  "+(old==null?"":version(old)+" → ")+version(info)+"\n最低 SDK  "+info.applicationInfo.minSdkVersion+"    目标 SDK  "+info.applicationInfo.targetSdkVersion
-            +(old==null?"":conflict?"\n签名不同":"\n签名一致")+"\n声明权限  "+(ps==null?0:ps.length)
-            +(ps==null?"":"\n"+String.join("\n",ps).replace("android.permission.",""));
-        if(old!=null){
-            for(String p:Packages.added(old.requestedPermissions,ps))details+="\n＋ "+p;
-            for(String p:Packages.added(ps,old.requestedPermissions))details+="\n－ "+p;
-        }
-        if(files.parts.size()>1)details+="\n权限和签名预检以基础 APK 为准，全部分包由系统最终校验。";
-        TextView text=label(details,14,muted,false);
-        text.setLineSpacing(dp(5),1);
-        text.setPadding(dp(18),dp(8),dp(18),dp(8));
-        ScrollView list=new ScrollView(this){
-            protected void onMeasure(int w,int h){
-                super.onMeasure(w,MeasureSpec.makeMeasureSpec(dp(190),MeasureSpec.AT_MOST));
-            }
-            public boolean onTouchEvent(MotionEvent event){
-                if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&(canScrollVertically(1)||canScrollVertically(-1)))
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                return super.onTouchEvent(event);
-            }
-        };
-        list.addView(text,-1,-2);
-        showInline(1,list);
+        if(modePanel!=null)animateMode(false,()->openDetails(conflict));
+        else openDetails(conflict);
+    }
+    void styleDeleteBox(CheckBox box){
+        box.setButtonTintList(new android.content.res.ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},new int[]{blue,muted}));
+        box.setTextColor(muted);
+    }
+    TextView metaLine(LinearLayout meta,String value,int sp,int color,boolean bold){
+        TextView line=label(value,sp,color,bold);line.setGravity(Gravity.START);
+        if(meta.getChildCount()>0)line.setPadding(0,dp(2),0,0);
+        meta.addView(line,-1,-2);return line;
+    }
+    LinearLayout standardHeader(){
+        FrameLayout image=new FrameLayout(this);image.setClipChildren(false);card.setClipChildren(false);
+        halo=new Visuals.Halo(this,colors);
+        image.addView(halo,new FrameLayout.LayoutParams(dp(144),dp(94),Gravity.CENTER));
+        ImageView im=new ImageView(this);im.setImageDrawable(icon);
+        LinearLayout header=box(true);
+        header.setPadding(dp(20),0,dp(18),dp(6));header.setClipChildren(false);
+        image.addView(im,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
+        header.addView(image,dp(56),dp(56));header.addView(new Space(this),dp(16),1);
+        LinearLayout meta=box(false);meta.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        header.addView(meta,new LinearLayout.LayoutParams(0,-2,1));card.addView(header,-1,-2);
+        return meta;
     }
     void confirm(){
-        stopFold();opened=0;change=null;deleteBox=null;inline=null;autoPending=false;
+        stopFold();change=null;deleteBox=null;autoPending=false;
         route=retryRoute==null?selectedRoute():retryRoute;
-        card.removeAllViews();gap(card,10);View handle=new View(this);handle.setBackground(round(rule,3));card.addView(handle,dp(36),dp(4));gap(card,14);
-        FrameLayout image=new FrameLayout(this);image.setClipChildren(false);card.setClipChildren(false);
-        if(theme!=3&&theme!=5){
-            halo=new Visuals.Halo(this,colors);
-            image.addView(halo,new FrameLayout.LayoutParams(dp(144),dp(94),Gravity.CENTER));
+        card.removeAllViews();
+        int style=GameStyle.detect(info.packageName,name);
+        if(style!=GameStyle.NONE&&game==null){
+            game=new GamePanel(this,style);
+            game.apply();layoutPanel();
         }
-        ImageView im=new ImageView(this);im.setImageDrawable(icon);
-        image.addView(im,new FrameLayout.LayoutParams(dp(62),dp(62),Gravity.CENTER));card.addView(image,-1,dp(62));gap(card,9);
-        TextView title=label(name,21,ink,true);title.setMaxLines(2);title.setPadding(dp(16),0,dp(16),0);card.addView(title);
-        if(!minimal||batch.seen.size()>1)message(info.packageName,12,muted,false);
+        LinearLayout meta=game==null?standardHeader():game.header();
+        metaLine(meta,name,19,ink,true);
+        if(game!=null||!minimal||batch.seen.size()>1)metaLine(meta,info.packageName,12,muted,false);
         String type=old==null?"安装":version(info)>version(old)?"更新":version(info)==version(old)?"重新安装":"降级";
         String ver=(old==null?"":old.versionName+" → ")+info.versionName;
-        message(ver,16,ink,true);
-        Visuals.roll((TextView)card.getChildAt(card.getChildCount()-1),old==null?"":String.valueOf(old.versionName),String.valueOf(info.versionName),speed);
-        String abi=files.abis.isEmpty()?"": "  ·  "+String.join(" / ",files.abis);
-        if(!minimal)message((previousSize>0?size(previousSize)+" → ":"")+size(files.total)+abi+(files.parts.size()>1?"  ·  "+files.parts.size()+" 个 APK":""),13,muted,false);
-        if(!minimal)Visuals.roll((TextView)card.getChildAt(card.getChildCount()-1),previousSize==0?"":size(previousSize),size(files.total),speed);
-        gap(card,8);
+        Visuals.roll(metaLine(meta,ver,14,ink,true),old==null?"":String.valueOf(old.versionName),String.valueOf(info.versionName),speed);
+        if(!minimal){
+            String abi=files.abis.isEmpty()?"":"  ·  "+String.join(" / ",files.abis);
+            String details=(previousSize>0?size(previousSize)+" → ":"")+size(files.total)+abi+(files.indexed?"  ·  APKS 已选 "+files.parts.size()+" 个":files.parts.size()>1?"  ·  "+files.parts.size()+" 个 APK":"");
+            Visuals.roll(metaLine(meta,details,12,muted,false),previousSize==0?"":size(previousSize),size(files.total),speed);
+        }
         headerCount=card.getChildCount();
         boolean conflict=old!=null&&!Arrays.equals(info.signatures,old.signatures);
         boolean incompatible=info.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT;
@@ -715,23 +942,22 @@ public class Sheet extends UI {
         }
         message(conflict?"签名不一致，已停止安装":incompatible?"需要更高版本的 Android":block?"暂不支持降级":old==null?"请确认安装来源可信":"✓ 签名一致   ·   新增 "+Packages.added(old.requestedPermissions,info.requestedPermissions).size()+" 项权限",14,block?0xffe34a43:ink,true);
         prompt=(TextView)card.getChildAt(card.getChildCount()-1);
+        if(game!=null)game.prompt(prompt,block);
         prompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout tabs=box(true);
         if(!block){
             change=label(route+"  ﹀",14,blue,false);
-            action(change,()->toggleModes(type));
+            action(change,this::toggleModes);
             tabs.addView(change,new LinearLayout.LayoutParams(0,-1,1));
         }
-        more=label("查看详情  ﹀",14,blue,false);
+        more=label("查看详情  ›",14,blue,false);
         action(more,()->toggleDetails(conflict));
         tabs.addView(more,new LinearLayout.LayoutParams(0,-1,1));
-        card.addView(tabs,-1,dp(48));
-        inline=new FrameLayout(this);card.addView(inline,-1,0);
+        if(game!=null)game.controls(tabs);
+        else card.addView(tabs,-1,dp(44));
         if(!block){
             deleteBox=new CheckBox(this);deleteBox.setText(deletable?"安装成功后删除原文件":"来源只读 · 保留原文件");
-            deleteBox.setButtonTintList(new android.content.res.ColorStateList(
-                new int[][]{{android.R.attr.state_checked},{}},new int[]{blue,muted}));
-            deleteBox.setTextColor(muted);deleteBox.setTextSize(13);deleteBox.setEnabled(deletable);
+            styleDeleteBox(deleteBox);deleteBox.setTextSize(13);deleteBox.setEnabled(deletable);
             deleteBox.setFilterTouchesWhenObscured(true);card.addView(deleteBox,-2,dp(44));
         }
         if(batch.seen.size()>1){
@@ -743,24 +969,8 @@ public class Sheet extends UI {
         TextView skip=label("跳过此项",15,blue,false);action(skip,this::skip);card.addView(skip,-1,dp(44));
     }
     void startInstall(){
-        if(busy||closing||awaitingCollapse)return;
-        if(inline!=null&&(opened!=0||fold!=null||inline.getHeight()>0)){
-            awaitingCollapse=true;
-            if(opened!=0)showInline(0,null);
-            sc.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-                public boolean onPreDraw(){
-                    if(!Motion.collapsed(opened,fold!=null,inline.getHeight(),topClip))return true;
-                    sc.getViewTreeObserver().removeOnPreDrawListener(this);
-                    sc.postOnAnimation(()->{
-                        awaitingCollapse=false;
-                        if(!isFinishing()&&!isDestroyed()&&!closing&&hasWindowFocus())startInstall();
-                    });
-                    return true;
-                }
-            });
-            sc.invalidate();
-            return;
-        }
+        if(busy||closing||awaitingCollapse||detailsOpen)return;
+        if(modePanel!=null){animateMode(false,this::startInstall);return;}
         if(retryRoute==null&&!route.equals(selectedRoute())){batch.approved.remove(original);confirm();toast("安装方式已变更，请重新确认");return;}
         if(route.equals("系统")&&!getPackageManager().canRequestPackageInstalls()){
             batch.approved.remove(original);confirm();
@@ -773,9 +983,11 @@ public class Sheet extends UI {
         Packages current=files;
         new Thread(()->{
             try{
-                if(route.equals("系统"))systemInstall();
+                final String lockedRoute=route;
+                if(!lockedRoute.equals(route))throw new IOException("安装方式已改变，请重新确认");
+                if(lockedRoute.equals("系统"))systemInstall();
                 else{
-                    Bridge.submit(this,files,route.equals("Root"),this::progress);
+                    Bridge.submit(this,files,lockedRoute.equals("Root"),this::progress);
                     completed(0,"");
                 }
             }catch(Exception e){completed(1,e.getMessage());}
@@ -840,15 +1052,15 @@ public class Sheet extends UI {
             if(batch.seen.size()>1&&!retained){
                 advance();return;
             }
+            card.removeViewAt(card.getChildCount()-1);
             if(batch.seen.size()>1){
                 buttons("关闭","继续队列",this::advance);return;
             }
             int delay=prefs.getInt("delay",0);
             seconds=Packages.autoClose(code,delay,retained)?delay:0;
-            card.removeViewAt(card.getChildCount()-1);
             buttons("完成","打开",i==null?null:()->{launch(i);finish();});
             reveal(card.getChildAt(card.getChildCount()-1));
-            sc.post(()->sc.fullScroll(View.FOCUS_DOWN));
+            sc.post(()->scroll.fullScroll(View.FOCUS_DOWN));
             };
             if(landed)showActions.run();
         });
@@ -857,6 +1069,8 @@ public class Sheet extends UI {
         PackageInstaller pi=getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams p=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         p.setAppPackageName(info.packageName);p.setSize(files.total);
+        if(Build.VERSION.SDK_INT>=34)p.setInstallerPackageName(getPackageName());
+        if(Build.VERSION.SDK_INT>=31)p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         int id=pi.createSession(p);
         try(PackageInstaller.Session session=pi.openSession(id)){
             long written=0;
@@ -884,7 +1098,6 @@ public class Sheet extends UI {
         boolean busyBeforeError=busy;
         if(code!=3)feedback(2);
         if(busy){
-            card.setMinimumHeight(sc.getHeight());
             card.removeViews(headerCount,card.getChildCount()-headerCount);
         }else card.removeAllViews();
         busy=false;gap(card,24);message(s,20,ink,true);
@@ -903,19 +1116,20 @@ public class Sheet extends UI {
         }
         if(batch.seen.size()>1)addSkip();
         buttons(batch.seen.size()>1?"结束队列":"关闭","重试",original==null?null:this::retry);
-        reveal(card);sc.post(()->sc.fullScroll(View.FOCUS_DOWN));
+        reveal(card);sc.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
     void retry(){
         if(busy||closing)return;
         retryDigest=headerCount>0&&files!=null?files.digest:null;
         if(retryDigest!=null)retryRoute=route;
         if(files!=null)files.clear();
-        files=null;name=null;old=info=null;previousSize=0;inline=null;deleteBox=null;
+        files=null;name=null;old=info=null;previousSize=0;deleteBox=null;
         submitted=deletable=removeSource=false;percent=-1;headerCount=0;
-        sc.scrollTo(0,0);readItem();
+        resetPanel();scroll.scrollTo(0,0);readItem();
     }
     protected void onDestroy(){
         if(entry!=null)entry.cancel();
+        if(detailMotion!=null){detailMotion.removeAllListeners();detailMotion.cancel();}
         stopResize();
         if(velocity!=null)velocity.recycle();
         stopFold();

@@ -43,15 +43,15 @@ public class Library extends UI {
         page.addView(title,-1,-2);gap(page,14);
         search=new EditText(this);search.setSingleLine();search.setTextSize(15);search.setTextColor(ink);
         search.setHintTextColor(muted);search.setHint(extract?"搜索应用或包名":"搜索文件或包名");
-        search.setBackground(round(paper,15));search.setPadding(dp(14),0,dp(14),0);
+        search.setBackground(Visuals.glass(this,15,prefs.getInt("glass",27),prefs.getInt("blur",18)>0));search.setPadding(dp(14),0,dp(14),0);
         page.addView(search,-1,dp(48));
         if(!extract){
             LinearLayout actions=box(true);
             TextView folder=label("选择目录",15,blue,true),tab=label("全部  ﹀",15,blue,false);
             action(folder,()->{if(!working)pick(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),1);});
-            action(tab,()->new AlertDialog.Builder(this,dark?4:5).setItems(filters,(d,i)->{
+            action(tab,()->ChoicePopup.show(this,tab,filters,filter,i->{
                 filter=i;tab.setText(filters[i]+"  ﹀");refresh();
-            }).show());
+            }));
             actions.addView(folder,new LinearLayout.LayoutParams(0,-1,1));actions.addView(tab,new LinearLayout.LayoutParams(0,-1,1));
             page.addView(actions,-1,dp(48));
         }
@@ -63,7 +63,7 @@ public class Library extends UI {
                 Entry e=getItem(position);
                 boolean checked=chosen.contains(e.uri);
                 LinearLayout row=box(false);row.setPadding(dp(14),dp(13),dp(14),dp(13));
-                row.setBackground(round(checked?Motion.tint(paper,blue,14,255):paper,16));
+                row.setBackground(Visuals.glass(Library.this,16,checked?Math.min(36,prefs.getInt("glass",27)+7):prefs.getInt("glass",27),prefs.getInt("blur",18)>0));
                 TextView name=label((checked?"✓   ":"")+e.title,16,ink,true);name.setGravity(Gravity.START);
                 row.addView(name,-1,-2);gap(row,5);
                 TextView info=label(e.detail+"\n"+e.category+(e.duplicate?"   ·   重复包":""),13,checked?blue:muted,false);
@@ -172,9 +172,9 @@ public class Library extends UI {
                     if(Thread.currentThread().isInterrupted())return;
                     String id=cursor.getString(0),name=cursor.getString(1);
                     if(Document.MIME_TYPE_DIR.equals(cursor.getString(2))){dirs.add(id);continue;}
-                    if(name==null||!name.matches("(?i).*\\.(apk|apks|apkm|xapk)$"))continue;
+                    if(!Packages.supportedName(name))continue;
                     Entry e=new Entry();e.uri=DocumentsContract.buildDocumentUriUsingTree(tree,id);e.title=name;
-                    Packages p=new Packages(getCacheDir());
+                    Packages p=newPackages();
                     try(InputStream in=getContentResolver().openInputStream(e.uri)){
                         p.read(in);
                         String key=android.util.Base64.encodeToString(p.digest,2);
@@ -183,7 +183,8 @@ public class Library extends UI {
                         PackageInfo info=pm.getPackageArchiveInfo(p.parts.get(0).getPath(),0);
                         long installed=-1;
                         try{installed=version(pm.getPackageInfo(info.packageName,0));}catch(PackageManager.NameNotFoundException ignored){}
-                        e.detail=info.packageName+"  ·  "+info.versionName+"  ·  "+android.text.format.Formatter.formatFileSize(this,p.source.length());
+                        e.detail=info.packageName+"  ·  "+info.versionName+"  ·  "+android.text.format.Formatter.formatFileSize(this,p.source.length())
+                            +(p.parts.size()>1?"  ·  "+p.parts.size()+" 个 APK":name.toLowerCase(Locale.ROOT).endsWith(".apk.1")?"  ·  APK.1":"");
                         e.category=Batch.category(installed,version(info));
                     }catch(Exception ex){e.category="无法读取";e.detail="请检查完整性或文件权限";}
                     finally{p.clear();}

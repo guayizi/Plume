@@ -1,0 +1,7 @@
+<resources>
+    <style name="Base" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#C3AFFF</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

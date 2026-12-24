@@ -9,9 +9,16 @@ final class Packages {
     final List<File> parts=new ArrayList<>();
     final Set<String> abis=new LinkedHashSet<>();
     final File source;
+    final Apks device;
+    boolean indexed;
     byte[] digest;
     long total;
-    Packages(File dir)throws IOException{source=File.createTempFile("plume-", ".apk",dir);}
+    static boolean supportedName(String name){
+        return name!=null&&name.toLowerCase(Locale.ROOT).matches(".*\\.(apk|apks|apkm|xapk|apk\\.1)$");
+    }
+    Packages(File dir,Apks device)throws IOException{
+        source=File.createTempFile("plume-", ".apk",dir);this.device=device;
+    }
     void read(InputStream input)throws Exception{
         MessageDigest hash=MessageDigest.getInstance("SHA-256");
         try(OutputStream out=new DigestOutputStream(new FileOutputStream(source),hash)){
@@ -23,12 +30,18 @@ final class Packages {
                 parts.add(source);total=source.length();
             }else{
                 if(z.size()>4096)throw new IOException("压缩包条目过多");
+                ZipEntry toc=z.getEntry("toc.pb");
+                indexed=toc!=null;
+                Set<String> selected=indexed?device.select(z,toc):null;
+                Set<String> seen=new HashSet<>();
                 Enumeration<? extends ZipEntry> entries=z.entries();
                 while(entries.hasMoreElements()){
                     ZipEntry e=entries.nextElement();
                     String name=e.getName().toLowerCase(Locale.ROOT);
                     if(name.endsWith(".obb"))throw new IOException("此 XAPK 包含 OBB 数据，请使用原发行渠道安装");
                     if(e.isDirectory()||!name.endsWith(".apk"))continue;
+                    if(!seen.add(e.getName()))throw new IOException("压缩包内有重复的 APK 路径");
+                    if(indexed&&!selected.contains(e.getName()))continue;
                     if(parts.size()>=96)throw new IOException("分包数量超过 96");
                     if(e.getSize()>LIMIT-total)throw new IOException("解压后超过 2 GB");
                     File f=File.createTempFile("plume-part-", ".apk",source.getParentFile());
@@ -37,9 +50,10 @@ final class Packages {
                         total+=transfer(in,out,LIMIT-total,null);
                     }
                 }
+                if(indexed&&parts.size()!=selected.size())throw Apks.invalid();
             }
         }
-        if(parts.isEmpty())throw new IOException("未找到 APK，请选择未加密的 APK、APKS、APKM 或 XAPK");
+        if(parts.isEmpty())throw new IOException("未找到 APK，请选择未加密的 APK、APK.1、APKS、APKM 或 XAPK");
         SplitManifest.sort(parts);
         for(File f:parts)try(ZipFile zip=new ZipFile(f)){
             if(zip.getEntry("AndroidManifest.xml")==null)throw new IOException("分包缺少 AndroidManifest.xml");

@@ -15,20 +15,37 @@ abstract class UI extends Activity {
     protected void onCreate(Bundle b){
         super.onCreate(b);
         prefs=getSharedPreferences("plume",0);
-        dark=(getResources().getConfiguration().uiMode&48)==32;
+        if(prefs.contains("theme")){
+            SharedPreferences.Editor edit=prefs.edit();
+            int previous=prefs.getInt("theme",6);
+            if(previous>=0&&previous<6){
+                migratePreset(edit,"blur",new int[]{15,23,18,0,13,0}[previous],18);
+                migratePreset(edit,"glass",new int[]{12,32,22,0,22,0}[previous],27);
+                migratePreset(edit,"corners",new int[]{26,31,26,23,27,18}[previous],30);
+            }
+            edit.remove("theme").apply();
+        }
         palette();
     }
-    int theme;
-    static final String[] themes={"晨雾","凝露","暮色","极夜","随彩","素白"};
+    void migratePreset(SharedPreferences.Editor edit,String key,int oldValue,int value){
+        if(prefs.getInt(key,-1)==oldValue)edit.putInt(key,value);
+    }
+    Packages newPackages()throws java.io.IOException{
+        android.content.res.Configuration config=getResources().getConfiguration();
+        java.util.Set<String> languages=new java.util.HashSet<>();
+        for(int i=0;i<config.getLocales().size();i++)languages.add(config.getLocales().get(i).getLanguage());
+        return new Packages(getCacheDir(),new Apks(Build.VERSION.SDK_INT,Build.SUPPORTED_ABIS,
+            getResources().getDisplayMetrics().densityDpi,languages));
+    }
     void palette(){
-        theme=prefs.getInt("theme",4);
-        dark=theme==2||theme==3||theme==4&&(getResources().getConfiguration().uiMode&48)==32;
-        ink=dark?0xfff7f7fb:0xff181923;
-        muted=dark?0xffc7c7cf:0xff525360;
-        paper=theme==3?0xff111111:dark?0xff24232c:Color.WHITE;
-        bg=new int[]{0xfff6f4f0,0xffedf5fb,0xff171720,Color.BLACK,dark?0xff0b0b0d:0xfff2f3f8,0xfffafafa}[theme];
-        blue=new int[]{0xff855a38,0xff006383,0xffc5baff,0xffeeeeee,dark?0xff85c5ff:0xff005abf,0xff212121}[theme];
-        rule=dark?0xff414145:0xffdedee5;
+        dark=(getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            ==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        ink=dark?0xfff5f2ff:0xff211c32;
+        muted=dark?0xffc7c2dc:0xff5e5672;
+        paper=dark?0xff211e31:0xffffffff;
+        bg=dark?0xff100f1a:0xfff3f0fa;
+        blue=dark?0xffc3afff:0xff643bd1;
+        rule=dark?0xff403950:0xffe4def2;
         if(!(this instanceof Sheet)){
             getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
             getWindow().getDecorView().setSystemUiVisibility(dark?0:8208);
@@ -88,12 +105,8 @@ abstract class UI extends Activity {
         if(!"自动".equals(choice))return choice;
         return prefs.getBoolean("root",false)?"Root":Bridge.granted()?"Shizuku":"系统";
     }
-    void chooseMode(Runnable refresh){
-        String[] choices={"自动","Root","Shizuku","系统"};
-        new android.app.AlertDialog.Builder(this,dark?4:5).setTitle("安装方式（记住选择）")
-            .setSingleChoiceItems(choices,java.util.Arrays.asList(choices).indexOf(mode()),(d,i)->{
-                prefs.edit().putString("mode",choices[i]).apply();d.dismiss();refresh.run();
-            }).show();
+    void chooseMode(View anchor,Runnable refresh){
+        ChoicePopup.permission(this,anchor,mode(),route->refresh.run());
     }
     static synchronized void log(Context c,String entry){
         SharedPreferences p=c.getSharedPreferences("plume",0);

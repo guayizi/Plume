@@ -10,10 +10,23 @@ final class Motion {
         return Math.min(radius,Math.max(0,width)*.5f);
     }
     static float shrink(float t){return phase(t,0,.42f);}
+    static float successRadius(float halfWidth,float start,float end,float shrink){
+        return Math.min(halfWidth,start*(1-shrink)+end*shrink);
+    }
     static float travel(float t){return phase(t,.32f,.94f);}
     static float caption(float t){return phase(t,.64f,1);}
-    static boolean collapsed(int opened,boolean moving,int height,int clip){
-        return opened==0&&!moving&&height==0&&clip==0;
+    static String highestPermission(boolean root,boolean shizuku){
+        return root?"Root":shizuku?"Shizuku":"系统";
+    }
+    static int sheetHeight(int window,int insets){
+        return Math.max(0,Math.min(Math.round(window/3f),window-insets));
+    }
+    static float stopX(int width,int pad,float index){
+        int inset=Math.min(width/2,pad);
+        return inset+(width-2*inset)*Math.max(0,Math.min(3,index))/3f;
+    }
+    static int foldTop(int panel,int viewport,int content){
+        return Math.max(0,Math.min(panel,viewport-(content-panel)));
     }
     static int tint(int base,int color,int weight,int alpha){
         int out=alpha<<24;
